@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Master Control — Infrastructure Monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0a0a0f;
+      --surface: #12121a;
+      --surface2: #1a1a25;
+      --border: #2a2a3a;
+      --accent: #6366f1;
+      --accent2: #818cf8;
+      --green: #22c55e;
+      --yellow: #eab308;
+      --red: #ef4444;
+      --cyan: #06b6d4;
+      --text: #e2e8f0;
+      --muted: #64748b;
+      --font-mono: 'JetBrains Mono', monospace;
+      --font-sans: 'Inter', sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* ── Header ── */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .header-title {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .header-title h1 {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      color: var(--accent2);
+    }
+    .header-title .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .uptime-display {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* ── Grid ── */
+    .dashboard {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 12px;
+      padding: 16px;
+      max-width: 1800px;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .card-title {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .card-value {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .card-sub {
+      font-size: 10px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    /* 12-col wide: CPU+Memory bar row */
+    .col-4 { grid-column: span 4; }
+    .col-6 { grid-column: span 6; }
+    .col-8 { grid-column: span 8; }
+    .col-12 { grid-column: span 12; }
+
+    /* ── Progress bars ── */
+    .metric-bar-wrap {
+      margin-top: 8px;
+    }
+    .metric-bar-label {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .metric-bar-track {
+      height: 6px;
+      background: var(--surface2);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .metric-bar-fill {
+      height: 100%;
+      border-radius: 3px;
+      transition: width 0.8s ease;
+    }
+    .bar-cpu { background: linear-gradient(90deg, var(--accent), var(--cyan)); }
+    .bar-mem { background: linear-gradient(90deg, var(--accent2), var(--yellow)); }
+    .bar-disk { background: linear-gradient(90deg, var(--green), var(--cyan)); }
+
+    /* ── Service list ── */
+    .service-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 280px;
+      overflow-y: auto;
+    }
+    .service-list::-webkit-scrollbar { width: 4px; }
+    .service-list::-webkit-scrollbar-track { background: transparent; }
+    .service-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+    .service-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      background: var(--surface2);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .service-name { color: var(--text); }
+    .service-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .service-dot {
+      width: 6px; height: 6px;
+      border-radius: 50%;
+    }
+    .service-dot.up { background: var(--green); box-shadow: 0 0 6px var(--green); }
+    .service-dot.down { background: var(--red); box-shadow: 0 0 6px var(--red); }
+    .service-dot.unknown { background: var(--muted); }
+    .service-latency { color: var(--muted); font-size: 10px; }
+
+    /* ── Network interfaces ── */
+    .net-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .net-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .net-iface {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent2);
+      min-width: 80px;
+    }
+    .net-bar-wrap { flex: 1; }
+    .net-label {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+    .net-bar-track {
+      height: 4px;
+      background: var(--surface2);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .net-bar-rx { background: var(--green); height: 100%; }
+    .net-bar-tx { background: var(--cyan); height: 100%; }
+
+    /* ── Disk list ── */
+    .disk-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .disk-row {
+      padding: 6px 8px;
+      background: var(--surface2);
+      border-radius: 6px;
+    }
+
+    /* ── CPU gauge ── */
+    .gauge-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+    }
+    .gauge-svg {
+      width: 100px;
+      height: 100px;
+    }
+    .gauge-bg { fill: none; stroke: var(--surface2); stroke-width: 8; }
+    .gauge-fill {
+      fill: none;
+      stroke: url(#cpuGrad);
+      stroke-width: 8;
+      stroke-linecap: round;
+      transform-origin: center;
+      transform: rotate(-90deg);
+      transition: stroke-dashoffset 0.8s ease;
+    }
+    .gauge-text {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 700;
+      fill: var(--text);
+      text-anchor: middle;
+      dominant-baseline: middle;
+    }
+    .gauge-sub {
+      font-family: var(--font-mono);
+      font-size: 9px;
+      fill: var(--muted);
+      text-anchor: middle;
+    }
+
+    /* ── Process stats ── */
+    .proc-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .proc-box {
+      background: var(--surface2);
+      border-radius: 6px;
+      padding: 8px;
+      text-align: center;
+    }
+    .proc-num {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--accent2);
+    }
+    .proc-label {
+      font-family: var(--font-mono);
+      font-size: 9px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    /* ── Footer ── */
+    .footer {
+      padding: 12px 24px;
+      border-top: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    /* ── Responsive ── */
+    @media (max-width: 1200px) {
+      .col-4 { grid-column: span 6; }
+      .col-6 { grid-column: span 6; }
+      .col-8 { grid-column: span 12; }
+    }
+    @media (max-width: 768px) {
+      .col-4, .col-6, .col-8 { grid-column: span 12; }
+      .dashboard { padding: 8px; gap: 8px; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- SVG Defs for gradients -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="cpuGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#6366f1"/>
+      <stop offset="100%" style="stop-color:#06b6d4"/>
+    </linearGradient>
+  </defs>
+</svg>
+
+<!-- Header -->
+<header class="header">
+  <div class="header-title">
+    <div class="dot"></div>
+    <h1>MASTER CONTROL</h1>
+    <span style="font-family:var(--font-mono);font-size:11px;color:var(--muted)">// INFRASTRUCTURE MONITOR</span>
+  </div>
+  <div class="header-right">
+    <span id="hostDisplay">—</span>
+    <span id="uptimeDisplay" class="uptime-display">uptime: —</span>
+    <span id="clockDisplay" style="color:var(--accent2)">—</span>
+  </div>
+</header>
+
+<!-- Dashboard -->
+<main class="dashboard">
+
+  <!-- CPU Gauge -->
+  <div class="card col-4">
+    <div class="card-header">
+      <span class="card-title">CPU Load</span>
+      <span class="card-value" id="cpuBrand">—</span>
+    </div>
+    <div class="gauge-wrap">
+      <svg class="gauge-svg" viewBox="0 0 120 120">
+        <circle class="gauge-bg" cx="60" cy="60" r="48"/>
+        <circle class="gauge-fill" id="cpuGaugeCircle" cx="60" cy="60" r="48"
+          stroke-dasharray="301.59" stroke-dashoffset="301.59"/>
+        <text class="gauge-text" id="cpuGaugeText" x="60" y="56">—</text>
+        <text class="gauge-sub" x="60" y="70">LOAD</text>
+      </svg>
+    </div>
+    <div class="metric-bar-wrap">
+      <div class="metric-bar-label">
+        <span>Core Usage</span>
+        <span id="cpuCoresDisplay">—</span>
+      </div>
+      <div class="metric-bar-track">
+        <div class="metric-bar-fill bar-cpu" id="cpuBar" style="width:0%"></div>
+      </div>
+    </div>
+    <div style="margin-top:8px;font-family:var(--font-mono);font-size:10px;color:var(--muted);text-align:center" id="cpuTempDisplay">
+      temp: —
+    </div>
+  </div>
+
+  <!-- Memory -->
+  <div class="card col-4">
+    <div class="card-header">
+      <span class="card-title">Memory</span>
+      <span class="card-value" id="memUsedDisplay">— / —</span>
+    </div>
+    <div style="margin-top:8px">
+      <div class="metric-bar-label">
+        <span>Used</span>
+        <span id="memPercentDisplay">—</span>
+      </div>
+      <div class="metric-bar-track" style="height:10px">
+        <div class="metric-bar-fill bar-mem" id="memBar" style="width:0%"></div>
+      </div>
+    </div>
+    <div class="proc-grid" style="margin-top:16px">
+      <div class="proc-box">
+        <div class="proc-num" id="procTotal">—</div>
+        <div class="proc-label">Total Procs</div>
+      </div>
+      <div class="proc-box">
+        <div class="proc-num" id="procRunning">—</div>
+        <div class="proc-label">Running</div>
+      </div>
+      <div class="proc-box">
+        <div class="proc-num" id="procBlocked">—</div>
+        <div class="proc-label">Blocked</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Uptime & Platform -->
+  <div class="card col-4">
+    <div class="card-header">
+      <span class="card-title">System Info</span>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+      <div style="background:var(--surface2);border-radius:6px;padding:8px">
+        <div style="font-family:var(--font-mono);font-size:9px;color:var(--muted)">PLATFORM</div>
+        <div style="font-family:var(--font-mono);font-size:12px;color:var(--accent2);margin-top:2px" id="platformDisplay">—</div>
+      </div>
+      <div style="background:var(--surface2);border-radius:6px;padding:8px">
+        <div style="font-family:var(--font-mono);font-size:9px;color:var(--muted)">DISTRO</div>
+        <div style="font-family:var(--font-mono);font-size:12px;color:var(--accent2);margin-top:2px" id="distroDisplay">—</div>
+      </div>
+      <div style="background:var(--surface2);border-radius:6px;padding:8px">
+        <div style="font-family:var(--font-mono);font-size:9px;color:var(--muted)">ARCH</div>
+        <div style="font-family:var(--font-mono);font-size:12px;color:var(--accent2);margin-top:2px" id="archDisplay">—</div>
+      </div>
+      <div style="background:var(--surface2);border-radius:6px;padding:8px">
+        <div style="font-family:var(--font-mono);font-size:9px;color:var(--muted)">UPTIME</div>
+        <div style="font-family:var(--font-mono);font-size:12px;color:var(--accent2);margin-top:2px" id="uptimeValue">—</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Disk -->
+  <div class="card col-6">
+    <div class="card-header">
+      <span class="card-title">Disk Usage</span>
+    </div>
+    <div class="disk-list" id="diskList"></div>
+  </div>
+
+  <!-- Network -->
+  <div class="card col-6">
+    <div class="card-header">
+      <span class="card-title">Network Activity</span>
+    </div>
+    <div class="net-list" id="netList"></div>
+  </div>
+
+  <!-- Services -->
+  <div class="card col-12">
+    <div class="card-header">
+      <span class="card-title">Service Endpoints</span>
+      <span class="card-value" id="serviceSummary">—</span>
+    </div>
+    <div class="service-list" id="serviceList"></div>
+  </div>
+
+</main>
+
+<footer class="footer">
+  <span id="lastUpdate">waiting for data...</span>
+  <span>Real-time · 2s refresh</span>
+</footer>
+
+<script>
+  // ─── State ───────────────────────────────────────────────────────────────────
+  let ws = null;
+  let lastUpdateTime = null;
+
+  // ─── DOM refs ────────────────────────────────────────────────────────────────
+  const el = id => document.getElementById(id);
+
+  // ─── Formatters ──────────────────────────────────────────────────────────────
+  function fmtBytes(bytes) {
+    if (bytes === 0) return '0 B';
+    const k = 1024;
+    const sizes = ['B','KB','MB','GB','TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+  }
+
+  function fmtUptime(seconds) {
+    const d = Math.floor(seconds / 86400);
+    const h = Math.floor((seconds % 86400) / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h ${m}m`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function fmtNetwork(bytesPerSec) {
+    if (bytesPerSec < 1024) return `${bytesPerSec.toFixed(0)} B/s`;
+    if (bytesPerSec < 1048576) return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
+    return `${(bytesPerSec / 1048576).toFixed(2)} MB/s`;
+  }
+
+  function fmtLatency(ms) {
+    if (ms === null) return '—';
+    return `${ms}ms`;
+  }
+
+  // ─── Clock ───────────────────────────────────────────────────────────────────
+  function updateClock() {
+    const now = new Date();
+    const ts = now.toLocaleTimeString('en-US', { hour12: false });
+    if (el('clockDisplay')) el('clockDisplay').textContent = ts;
+  }
+  setInterval(updateClock, 1000);
+  updateClock();
+
+  // ─── Render helpers ─────────────────────────────────────────────────────────
+  function renderGauge(value) {
+    // value 0-100
+    const circumference = 2 * Math.PI * 48; // r=48
+    const offset = circumference * (1 - value / 100);
+    const circle = el('cpuGaugeCircle');
+    const text = el('cpuGaugeText');
+    if (circle) circle.style.strokeDashoffset = offset;
+    if (text) text.textContent = `${Math.round(value)}%`;
+  }
+
+  // ─── Render system data ──────────────────────────────────────────────────────
+  function renderSystem(data) {
+    if (!data) return;
+
+    // Header
+    el('hostDisplay').textContent = data.hostname;
+
+    // CPU
+    el('cpuBrand').textContent = data.cpu.brand;
+    el('cpuCoresDisplay').textContent = `${data.cpu.cores} cores @ ${data.cpu.speed} GHz`;
+    renderGauge(data.cpu.load);
+    el('cpuBar').style.width = `${data.cpu.load}%`;
+    const temp = data.cpu.temperature;
+    el('cpuTempDisplay').textContent = temp !== null ? `temp: ${temp}°C` : 'temp: N/A';
+
+    // Memory
+    el('memUsedDisplay').textContent = `${fmtBytes(data.memory.used)} / ${fmtBytes(data.memory.total)}`;
+    el('memPercentDisplay').textContent = `${data.memory.usedPercent.toFixed(1)}%`;
+    el('memBar').style.width = `${Math.min(data.memory.usedPercent, 100)}%`;
+
+    // System info
+    el('platformDisplay').textContent = data.platform;
+    el('distroDisplay').textContent = data.osInfo.distro;
+    el('archDisplay').textContent = data.osInfo.arch;
+    el('uptimeValue').textContent = fmtUptime(data.uptime);
+    el('uptimeDisplay').textContent = `uptime: ${fmtUptime(data.uptime)}`;
+
+    // Processes
+    el('procTotal').textContent = data.processes.total;
+    el('procRunning').textContent = data.processes.running;
+    el('procBlocked').textContent = data.processes.blocked;
+
+    // Disks
+    renderDisks(data.disk);
+
+    // Network
+    renderNetwork(data.network);
+  }
+
+  function renderDisks(disks) {
+    const container = el('diskList');
+    if (!disks || disks.length === 0) {
+      container.innerHTML = '<div style="color:var(--muted);font-family:var(--font-mono);font-size:11px">No disk data</div>';
+      return;
+    }
+    container.innerHTML = disks.map(d => `
+      <div class="disk-row">
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+          <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent2)">${d.mount || 'disk'}</span>
+          <span style="font-family:var(--font-mono);font-size:11px;color:var(--muted)">${fmtBytes(d.used)} / ${fmtBytes(d.total)}</span>
+        </div>
+        <div class="metric-bar-track">
+          <div class="metric-bar-fill bar-disk" style="width:${Math.min(d.usedPercent, 100)}%"></div>
+        </div>
+        <div style="font-family:var(--font-mono);font-size:9px;color:var(--muted);margin-top:2px">
+          ${d.usedPercent.toFixed(1)}% used · ${fmtBytes(d.free)} free
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function renderNetwork(network) {
+    const container = el('netList');
+    if (!network || network.length === 0) {
+      container.innerHTML = '<div style="color:var(--muted);font-family:var(--font-mono);font-size:11px">No network data</div>';
+      return;
+    }
+    container.innerHTML = network.slice(0, 6).map(n => `
+      <div class="net-row">
+        <div class="net-iface">${n.iface}</div>
+        <div class="net-bar-wrap">
+          <div class="net-label">
+            <span style="color:#22c55e">▼ RX ${fmtNetwork(n.rxSec)}</span>
+            <span style="color:#06b6d4">▲ TX ${fmtNetwork(n.txSec)}</span>
+          </div>
+          <div class="net-bar-track">
+            <div class="net-bar-rx" style="width:${Math.min((n.rxSec / 10485760) * 100, 100)}%"></div>
+          </div>
+          <div class="net-bar-track" style="margin-top:2px">
+            <div class="net-bar-tx" style="width:${Math.min((n.txSec / 10485760) * 100, 100)}%"></div>
+          </div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function renderServices(services) {
+    const container = el('serviceList');
+    if (!services) return;
+    const up = services.filter(s => s.status === 'up').length;
+    const down = services.filter(s => s.status === 'down').length;
+    el('serviceSummary').textContent = `${up} up · ${down} down · ${services.length} total`;
+
+    container.innerHTML = services.map(s => `
+      <div class="service-row">
+        <span class="service-name">${s.name}</span>
+        <div class="service-status">
+          ${s.latency !== null ? `<span class="service-latency">${fmtLatency(s.latency)}</span>` : ''}
+          <div class="service-dot ${s.status}"></div>
+          <span style="color:var(--muted);font-size:10px;text-transform:uppercase">${s.status}</span>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  // ─── WebSocket ───────────────────────────────────────────────────────────────
+  function connect() {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}`;
+
+    ws = new WebSocket(wsUrl);
+
+    ws.onopen = () => {
+      console.log('[WS] Connected');
+    };
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      lastUpdateTime = new Date();
+
+      if (msg.type === 'initial' || msg.type === 'update') {
+        renderSystem(msg.system);
+        renderServices(msg.services);
+        el('lastUpdate').textContent = `Last update: ${lastUpdateTime.toLocaleTimeString()}`;
+      }
+    };
+
+    ws.onerror = (err) => {
+      console.error('[WS] Error:', err);
+    };
+
+    ws.onclose = () => {
+      console.log('[WS] Disconnected, reconnecting in 3s...');
+      setTimeout(connect, 3000);
+    };
+  }
+
+  connect();
+</script>
+</body>
+</html>
