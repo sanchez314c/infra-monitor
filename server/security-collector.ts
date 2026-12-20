@@ -1,6 +1,5 @@
 import * as si from 'systeminformation';
 import * as fs from 'fs';
-import * as readline from 'readline';
 import { EventEmitter } from 'events';
 
 export interface FailedLogin {
@@ -54,8 +53,6 @@ export interface SecuritySnapshot {
 }
 
 const THREAT_IPS_FILE = '/tmp/infra-monitor-threat-ips.json';
-const EVENTS_FILE = '/tmp/infra-monitor-events.json';
-const AUTH_CACHE_FILE = '/tmp/infra-monitor-auth-cache.json';
 
 // ─── Threat Intel DB ─────────────────────────────────────────────────────────
 function loadThreatDB(): Map<string, ThreatIntel> {
@@ -64,14 +61,14 @@ function loadThreatDB(): Map<string, ThreatIntel> {
       const data = JSON.parse(fs.readFileSync(THREAT_IPS_FILE, 'utf8'));
       return new Map(Object.entries(data));
     }
-  } catch {}
+  } catch { /* non-critical */ }
   return new Map();
 }
 
 function saveThreatDB(db: Map<string, ThreatIntel>) {
   try {
     fs.writeFileSync(THREAT_IPS_FILE, JSON.stringify(Object.fromEntries(db)));
-  } catch {}
+  } catch { /* non-critical */ }
 }
 
 // ─── Auth Log Parser ──────────────────────────────────────────────────────────
@@ -89,26 +86,17 @@ function parseAuthLog(): FailedLogin[] {
     try {
       if (!fs.existsSync(logPath)) continue;
 
-      const rl = readline.createInterface({
-        input: fs.createReadStream(logPath),
-        crlfDelay: Infinity,
-      });
+      const stats = fs.statSync(logPath);
+      if (stats.size > 10 * 1024 * 1024) continue;
 
-      const lines: string[] = [];
-      for await (const line of rl) {
-        lines.push(line);
-      }
+      const content = fs.readFileSync(logPath, 'utf8');
+      const lines = content.split('\n').slice(-500);
 
-      // Last 500 lines only for performance
-      const recentLines = lines.slice(-500);
-
-      for (const line of recentLines) {
-        // Failed password / Failed publickey
+      for (const line of lines) {
         const failedMatch = line.match(/Failed password(?: for (\S+))? from (\S+)(\s+port (\d+))?(?: (\w+))?/);
         if (failedMatch) {
           const username = failedMatch[1] || 'unknown';
           const ip = failedMatch[2];
-          const port = failedMatch[4] || '';
           const protocol = failedMatch[5] || 'ssh';
           const key = `${ip}:${username}:${protocol}`;
           if (!seen.has(key)) {
@@ -123,7 +111,6 @@ function parseAuthLog(): FailedLogin[] {
           }
         }
 
-        // Invalid user attempts
         const invalidMatch = line.match(/Invalid user (\S+) from (\S+)/);
         if (invalidMatch) {
           const username = invalidMatch[1];
@@ -141,7 +128,7 @@ function parseAuthLog(): FailedLogin[] {
           }
         }
       }
-    } catch {}
+    } catch { /* non-critical */ }
   }
 
   return failedLogins;
@@ -169,16 +156,15 @@ function parseTimestamp(line: string): number | null {
 }
 
 // ─── Port Scanner Detection ───────────────────────────────────────────────────
-function detectPortScans(connections: si.Connection[], recentWindowMs = 60000): SecurityEvent[] {
+function detectPortScans(connections: si.Systeminformation.NetworkConnectionsData[]): SecurityEvent[] {
   const events: SecurityEvent[] = [];
   const now = Date.now();
 
-  // Group connections by remote IP
   const byIp = new Map<string, number>();
   for (const conn of connections) {
     if (conn.state === 'SYN_SENT' || conn.state === 'SYN_RECV') {
-      const count = byIp.get(conn.peer) || 0;
-      byIp.set(conn.peer, count + 1);
+      const count = byIp.get(conn.peerAddress) || 0;
+      byIp.set(conn.peerAddress, count + 1);
     }
   }
 
@@ -219,17 +205,17 @@ const DANGEROUS_PORTS: Record<number, { name: string; threatLevel: string }> = {
   32400: { name: 'Plex', threatLevel: 'low' },
 };
 
-function analyzeConnections(connections: si.Connection[]): SuspiciousConnection[] {
+function analyzeConnections(connections: si.Systeminformation.NetworkConnectionsData[]): SuspiciousConnection[] {
   const suspicious: SuspiciousConnection[] = [];
 
   for (const conn of connections) {
-    if (!conn.peer) continue;
+    if (!conn.peerAddress) continue;
 
-    // External connections (not 10.x, 172.16-31.x, 192.168.x)
-    const isExternal = !conn.peer.match(/^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/);
+    const isExternal = !conn.peerAddress.match(/^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/);
     if (!isExternal) continue;
 
-    const portInfo = DANGEROUS_PORTS[conn.lport];
+    const localPort = parseInt(conn.localPort, 10);
+    const portInfo = DANGEROUS_PORTS[localPort];
     let threatLevel: SuspiciousConnection['threatLevel'] = 'low';
     let reason = 'External connection to standard port';
 
@@ -240,14 +226,14 @@ function analyzeConnections(connections: si.Connection[]): SuspiciousConnection[
 
     if (portInfo) {
       if (portInfo.threatLevel === 'critical') threatLevel = 'critical';
-      else if (portInfo.threatLevel === 'high' && threatLevel !== 'critical') threatLevel = 'high';
-      reason = `External connection to ${portInfo.name} (port ${conn.lport})`;
+      else if (portInfo.threatLevel === 'high') threatLevel = 'high';
+      reason = `External connection to ${portInfo.name} (port ${localPort})`;
     }
 
     suspicious.push({
       timestamp: Date.now(),
-      localPort: conn.lport,
-      remoteIp: conn.peer,
+      localPort,
+      remoteIp: conn.peerAddress,
       state: conn.state,
       processName: conn.pid ? String(conn.pid) : undefined,
       threatLevel,
@@ -261,27 +247,27 @@ function analyzeConnections(connections: si.Connection[]): SuspiciousConnection[
 // ─── Open Ports ──────────────────────────────────────────────────────────────
 async function getOpenPorts(): Promise<SecuritySnapshot['openPorts']> {
   try {
-    const ports = await si.networkConnections();
-    const lports = new Map<number, { process: string; protocol: string }>();
+    const connections = await si.networkConnections();
+    const portMap = new Map<number, { process: string; protocol: string }>();
 
-    for (const p of ports) {
-      if (p.lport && !lports.has(p.lport)) {
-        lports.set(p.lport, {
-          process: p.pid ? String(p.pid) : 'unknown',
-          protocol: p.protocol || 'tcp',
+    for (const conn of connections) {
+      const port = parseInt(conn.localPort, 10);
+      if (port && !portMap.has(port)) {
+        portMap.set(port, {
+          process: conn.process || (conn.pid ? String(conn.pid) : 'unknown'),
+          protocol: conn.protocol || 'tcp',
         });
       }
     }
 
-    return Array.from(lports.entries()).map(([port, info]) => ({
+    return Array.from(portMap.entries()).map(([port, info]) => ({
       port,
       process: info.process,
       protocol: info.protocol,
       threatLevel: DANGEROUS_PORTS[port]?.threatLevel || 'low',
     })).sort((a, b) => {
-      const threatOrder = { critical: 0, high: 1, medium: 2, low: 3 };
-      return (threatOrder[a.threatLevel as keyof typeof threatOrder] || 3) -
-             (threatOrder[b.threatLevel as keyof typeof threatOrder] || 3);
+      const threatOrder: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+      return (threatOrder[a.threatLevel] ?? 3) - (threatOrder[b.threatLevel] ?? 3);
     });
   } catch {
     return [];
@@ -313,7 +299,7 @@ async function getFirewallStatus(): Promise<SecuritySnapshot['firewallStatus']> 
       const rulesMatch = stdout.match(/(\d+)\s+rules?\s+installed/);
       if (rulesMatch) result.rules = parseInt(rulesMatch[1]);
     }
-  } catch {}
+  } catch { /* non-critical */ }
 
   // Also check iptables
   try {
@@ -326,7 +312,7 @@ async function getFirewallStatus(): Promise<SecuritySnapshot['firewallStatus']> 
         result.rules = parseInt(stdout.trim()) || 0;
       }
     }
-  } catch {}
+  } catch { /* non-critical */ }
 
   return result;
 }
@@ -337,7 +323,7 @@ function runCommand(cmd: string): Promise<{ stdout: string; stderr: string }> {
     try {
       const stdout = execSync(cmd, { timeout: 3000, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
       resolve({ stdout: String(stdout), stderr: '' });
-    } catch (e: any) {
+    } catch (e: unknown) {
       resolve({ stdout: '', stderr: String(e) });
     }
   });
@@ -371,7 +357,7 @@ function getAuthStats(logPaths: string[]): { failed24h: number; success24h: numb
           success24h++;
         }
       }
-    } catch {}
+    } catch { /* non-critical */ }
   }
 
   return { failed24h, success24h, failedHour };
@@ -412,28 +398,21 @@ function updateThreatDB(logins: FailedLogin[]): ThreatIntel[] {
 }
 
 // ─── Anomaly Detection ───────────────────────────────────────────────────────
-interface BaselineMetrics {
-  cpuMean: number;
-  cpuStd: number;
-  memMean: number;
-  memStd: number;
-  diskMean: number;
-  diskStd: number;
+interface SystemMetricsInput {
+  cpuLoad: number;
+  memUsedPercent: number;
+  diskUsedPercent: number;
 }
 
-const baseline: BaselineMetrics = {
-  cpuMean: 0, cpuStd: 0, memMean: 0, memStd: 0, diskMean: 0, diskStd: 0,
-};
 const history: { cpu: number; mem: number; disk: number; ts: number }[] = [];
 const HISTORY_SIZE = 30;
 
-function detectAnomalies(system: si.Systeminformation.SystemData): SecuritySnapshot['anomalies'] {
+function detectAnomalies(metrics: SystemMetricsInput): SecuritySnapshot['anomalies'] {
   const anomalies: SecuritySnapshot['anomalies'] = [];
 
-  // Collect history
-  const cpuLoad = system.cpu.currentLoad || 0;
-  const memUsed = (system.mem.used / system.mem.total) * 100;
-  const diskUsed = system.disks[0]?.use || 0;
+  const cpuLoad = metrics.cpuLoad;
+  const memUsed = metrics.memUsedPercent;
+  const diskUsed = metrics.diskUsedPercent;
   const now = Date.now();
 
   history.push({ cpu: cpuLoad, mem: memUsed, disk: diskUsed, ts: now });
@@ -496,16 +475,16 @@ export class SecurityCollector extends EventEmitter {
 
     const [
       connections,
-      system,
+      cpuLoad,
+      memData,
+      diskData,
       openPorts,
       firewallStatus,
     ] = await Promise.all([
       si.networkConnections(),
-      si.get({
-        cpu: ['currentLoad'],
-        mem: ['used', 'total'],
-        disk: ['size', 'used', 'use'],
-      }),
+      si.currentLoad(),
+      si.mem(),
+      si.fsSize(),
       getOpenPorts(),
       getFirewallStatus(),
     ]);
@@ -515,7 +494,11 @@ export class SecurityCollector extends EventEmitter {
     const suspiciousConnections = analyzeConnections(connections);
     const portScanEvents = detectPortScans(connections);
     const authStats = getAuthStats(logPaths);
-    const anomalies = detectAnomalies(system as any);
+    const anomalies = detectAnomalies({
+      cpuLoad: cpuLoad.currentLoad,
+      memUsedPercent: (memData.used / memData.total) * 100,
+      diskUsedPercent: diskData[0]?.use || 0,
+    });
 
     // Build recent events from failed logins
     const loginEvents: SecurityEvent[] = failedLogins.slice(0, 10).map(fl => ({

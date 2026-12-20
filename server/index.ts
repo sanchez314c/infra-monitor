@@ -65,7 +65,7 @@ const PORT = 18792;
 // Infrastructure endpoints to monitor
 const SERVICE_ENDPOINTS: ServiceEndpoint[] = [
   { name: 'BetterClaw HTTP', url: 'http://localhost:18789/health', status: 'unknown', latency: null },
-  { name: 'BetterClaw HTTPS', url: 'https://localhost:18889', status: 'unknown', latency: null },
+  { name: 'BetterClaw HTTPS', url: 'http://localhost:18889', status: 'unknown', latency: null },
   { name: 'Claude Proxy', url: 'http://localhost:17870', status: 'unknown', latency: null },
   { name: 'PostgreSQL', url: 'postgresql://localhost:5432', status: 'unknown', latency: null },
   { name: 'Redis', url: 'redis://localhost:6379', status: 'unknown', latency: null },
@@ -88,15 +88,7 @@ securityCollector.on('data', (snapshot: SecuritySnapshot) => {
 
 securityCollector.start(5000);
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
-}
-
+// ─── Helpers ────────────────────────────────────────────────────────────��────
 async function checkServiceHealth(endpoint: ServiceEndpoint): Promise<ServiceEndpoint> {
   const start = Date.now();
   try {
@@ -130,8 +122,8 @@ async function checkServiceHealth(endpoint: ServiceEndpoint): Promise<ServiceEnd
 
 async function collectSystemData(): Promise<SystemSnapshot> {
   const [
-    hostnameData,
     osData,
+    cpuInfo,
     cpuLoad,
     cpuTemp,
     memData,
@@ -141,7 +133,7 @@ async function collectSystemData(): Promise<SystemSnapshot> {
     timeData,
   ] = await Promise.all([
     si.osInfo(),
-    si.osInfo(),
+    si.cpu(),
     si.currentLoad(),
     si.cpuTemperature(),
     si.mem(),
@@ -170,7 +162,7 @@ async function collectSystemData(): Promise<SystemSnapshot> {
 
   return {
     timestamp: Date.now(),
-    hostname: hostnameData.hostname,
+    hostname: osData.hostname,
     platform: osData.platform,
     osInfo: {
       distro: osData.distro,
@@ -178,10 +170,10 @@ async function collectSystemData(): Promise<SystemSnapshot> {
       arch: osData.arch,
     },
     cpu: {
-      manufacturer: cpuLoad.cpus[0]?.manufacturer || 'Unknown',
-      brand: cpuLoad.cpus[0]?.brand || 'Unknown',
-      cores: cpuLoad.cpus.length,
-      speed: cpuLoad.cpus[0]?.speed || 0,
+      manufacturer: cpuInfo.manufacturer,
+      brand: cpuInfo.brand,
+      cores: cpuInfo.cores,
+      speed: cpuInfo.speed,
       load: cpuLoad.currentLoad,
       temperature: cpuTemp.main || null,
     },
@@ -295,9 +287,13 @@ server.listen(PORT, HOST, () => {
 });
 
 // ─── Graceful Shutdown ─────────────────────────────────────────────────────────
-process.on('SIGINT', () => {
+function shutdown() {
   console.log('\n[InfraMonitor] Shutting down...');
   securityCollector.stop();
-  server.close();
-  process.exit(0);
-});
+  wss.clients.forEach(client => client.close(1001, 'Server shutting down'));
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000);
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
